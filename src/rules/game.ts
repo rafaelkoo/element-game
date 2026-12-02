@@ -150,7 +150,7 @@ function addText(s: GameState, x: number, y: number, text: string, color: string
 function hitEnemy(s: GameState, e: Enemy, el: ElementId, power: number) {
   if (e.hp <= 0) return;
   const bonds = canBond(el, e.el);
-  const dmg = ATK * power * ELEMENTS[el].power * (bonds ? 1 : 0.25);
+  const dmg = ATK * power * ELEMENTS[el].power;
   e.flash = 0.12;
   if (bonds) {
     e.hp -= dmg;
@@ -162,11 +162,10 @@ function hitEnemy(s: GameState, e: Enemy, el: ElementId, power: number) {
     }
     if (e.hp <= 0) stabilise(s, e, f);
   } else {
-    // 冇化學反應：只係推開，永遠唔會令佢穩定
-    e.hp = Math.max(1, e.hp - dmg);
+    // 冇化學反應：穩定度完全唔郁（固體仍然有擊退，可以推佢落水）
     s.stats.dmgNoBond += dmg;
     if (s.noReactCd <= 0) {
-      s.noReactCd = 2.5;
+      s.noReactCd = 1.2;
       addText(s, e.x, e.y - e.r - 16, `${el} + ${e.el}：冇反應`, '#c9c9c9');
     }
   }
@@ -350,7 +349,9 @@ function attack(s: GameState) {
       if (d < st.range && Math.abs(da) < SWING_ARC / 2) {
         hitEnemy(s, e, w.el, st.power);
         // 固體有擊退
-        const k = e.kind === 'boss' ? 6 : 28;
+        // 鐵（重、冇反應）擊退大好多：佢嘅用途係推鈉落水
+        const heavy = !canBond(w.el, e.el);
+        const k = e.kind === 'boss' ? (heavy ? 16 : 6) : heavy ? 45 : 28;
         e.x += Math.cos(ang) * k; e.y += Math.sin(ang) * k;
       }
     }
