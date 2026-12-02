@@ -1,6 +1,7 @@
 import { ELEMENTS, ElementId } from './rules/elements';
 import { PHASE_SHORT, PHASE_WEAPON, PHASE_ZH, phaseAt } from './rules/chem';
-import { GameState, ITEMS, ITEM_DURATION, Input, newGame, previewItem, step, weaponLocked, weaponPhase, weaponTemp } from './rules/game';
+import { GameState, ITEMS, ITEM_DURATION, Input, itemDuration, newGame, previewItem, step, weaponLocked, weaponPhase, weaponTemp } from './rules/game';
+import { REGIONS } from './rules/regions';
 import { Joy, render } from './render';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -8,7 +9,13 @@ const cv = $<HTMLCanvasElement>('cv');
 const ctx = cv.getContext('2d')!;
 const stage = $('stage');
 
-let s: GameState = newGame();
+// 進度：打贏咗邊幾區（記喺部機）
+const SAVE_KEY = 'element-game.cleared';
+function loadCleared(): number { try { return Number(localStorage.getItem(SAVE_KEY)) || 0; } catch { return 0; } }
+function saveCleared(n: number) { try { localStorage.setItem(SAVE_KEY, String(Math.max(n, loadCleared()))); } catch { /* 冇得存就算 */ } }
+let cleared = loadCleared();
+
+let s: GameState = newGame(1);
 let running = false;
 const pending: { weapon?: number; item?: string } = {};
 const keys = new Set<string>();
@@ -91,11 +98,12 @@ function updateUI(dt: number) {
   const boss = s.enemies.find((e) => e.kind === 'boss');
   const bk = boss ? 1 - boss.hp / boss.maxHp : 1;
   ($('bossBar').firstElementChild as HTMLElement).style.width = `${bk * 100}%`;
-  ($('bossBar').lastElementChild as HTMLElement).textContent = `鈉怪（Na）穩定度 ${Math.round(bk * 100)}%`;
+  ($('bossBar').lastElementChild as HTMLElement).textContent = `${s.region.bossName}（${s.region.missing}）穩定度 ${Math.round(bk * 100)}%`;
   const p = s.player;
   ($('hpBar').firstElementChild as HTMLElement).style.width = `${(p.hp / p.maxHp) * 100}%`;
   ($('hpBar').lastElementChild as HTMLElement).textContent = `HP ${Math.ceil(p.hp)} / ${p.maxHp}`;
-  $('region').textContent = s.missing ? `🏖 海邊小鎮 · ${s.regionTemp}°C · 冇咗 ${s.missing}` : `🏖 海邊小鎮 · ${s.regionTemp}°C · 已復原`;
+  const rg = s.region;
+  $('region').textContent = `${rg.icon} ${rg.name} · ${s.regionTemp}°C · ${s.missing ? `冇咗 ${s.missing}` : '已復原'}`;
 
   s.weapons.forEach((w, i) => {
     const b = wBtns[i];
@@ -105,7 +113,7 @@ function updateUI(dt: number) {
     b.classList.toggle('locked', locked);
     b.classList.toggle('blink', w.timeLeft > 0 && w.timeLeft < 5);
     const sub = locked ? `🚫 呢度冇 ${w.el}` : `${PHASE_SHORT[ph]} · ${PHASE_WEAPON[ph]} · ${Math.round(weaponTemp(s, w))}°C`;
-    const html = `<span class="key">${i + 1}</span><b style="color:${locked ? '#888' : ELEMENTS[w.el].color}">${w.el}</b><small>${ELEMENTS[w.el].nameZh}</small><small>${sub}</small><i class="timer" style="width:${(w.timeLeft / ITEM_DURATION) * 100}%"></i>`;
+    const html = `<span class="key">${i + 1}</span><b style="color:${locked ? '#888' : ELEMENTS[w.el].color}">${w.el}</b><small>${ELEMENTS[w.el].nameZh}</small><small>${sub}</small><i class="timer" style="width:${Math.min(100, (w.timeLeft / ITEM_DURATION) * 100)}%"></i>`;
     if (b.innerHTML !== html) b.innerHTML = html;
   });
 
@@ -114,7 +122,8 @@ function updateUI(dt: number) {
     const b = iBtns[i];
     const n = s.items[it.id] ?? 0;
     const prev = previewItem(s, cw, it);
-    const html = `<span class="key">${'ZXCV'[i]}</span>${it.icon} ${it.name} ×${n}<br><span class="sub">${it.offset > 0 ? '+' : ''}${it.offset}°C</span> <em>→ ${cw.el}${PHASE_SHORT[prev]}</em>`;
+    const dur = itemDuration(s, it);
+    const html = `<span class="key">${'ZXCV'[i]}</span>${it.icon} ${it.name} ×${n}<br><span class="sub">${it.offset > 0 ? '+' : ''}${it.offset}°C${dur < ITEM_DURATION ? ` · ${dur}秒` : ''}</span> <em>→ ${cw.el}${PHASE_SHORT[prev]}</em>`;
     if (b.innerHTML !== html) b.innerHTML = html;
     b.disabled = n <= 0 || weaponLocked(s, cw) || s.status !== 'play';
   });
@@ -125,26 +134,31 @@ function updateUI(dt: number) {
 }
 
 // ---------- 說明 / 結果畫面 ----------
-function elementTable(ids: ElementId[]) {
+function elementTable(ids: ElementId[], temp: number) {
   const want = (c: number) => (c > 0 ? `想送走 ${c} 粒` : `想攞 ${-c} 粒`);
   const rows = ids.map((id) => {
     const e = ELEMENTS[id];
-    return `<tr><td><b style="color:${e.color}">${id}</b> ${e.nameZh}</td><td>${want(e.charge)}</td><td>${e.melt}°C</td><td>${e.boil}°C</td><td>${PHASE_ZH[phaseAt(id, 20)]}</td></tr>`;
+    return `<tr><td><b style="color:${e.color}">${id}</b> ${e.nameZh}</td><td>${want(e.charge)}</td><td>${e.melt}°C</td><td>${e.boil}°C</td><td>${PHASE_ZH[phaseAt(id, temp)]}</td></tr>`;
   }).join('');
-  return `<table><tr><th>元素</th><th>電子</th><th>熔點</th><th>沸點</th><th>20°C</th></tr>${rows}</table>`;
+  return `<table><tr><th>元素</th><th>電子</th><th>熔點</th><th>沸點</th><th>${temp}°C</th></tr>${rows}</table>`;
 }
 
-function showBrief() {
+function showBrief(regionId = Math.min(cleared + 1, REGIONS.length)) {
+  const rg = REGIONS.find((r) => r.id === regionId)!;
   const o = $('ovBrief');
+  const picker = cleared > 0
+    ? `<p class="sub">揀地區：${REGIONS.filter((r) => r.id <= cleared + 1).map((r) => `<button class="pick" data-r="${r.id}" style="margin:4px 6px 0 0;padding:6px 10px${r.id === regionId ? ';border-color:var(--accent)' : ''}">${r.icon} ${r.id}. ${r.name}${r.id <= cleared ? ' ✓' : ''}</button>`).join('')}</p>`
+    : '';
   o.innerHTML = `
-    <h1>🏖 海邊小鎮：冇咗鈉</h1>
-    <p class="sub">元素失落 · Beta 0</p>
-    <p>小鎮入面嘅鈉（Na）突然變咗怪物。冇咗鈉，連海水都唔鹹。你要令鈉怪「穩定」落嚟，鈉先會返嚟。</p>
+    <h1>${rg.icon} ${rg.name}：冇咗${ELEMENTS[rg.missing].nameZh}</h1>
+    <p class="sub">元素失落 · Beta 0 · 第 ${rg.id} 區 · ${rg.temp}°C</p>
+    ${picker}
+    <p>${rg.story}</p>
     <h2>點樣先叫穩定？</h2>
-    <p>鈉最外層得 1 粒電子，好想送走佢。用一個<b>想攞電子</b>嘅元素打佢，兩個就會結合成化合物，安定落嚟。兩個都想送電子嘅話，就<b>冇反應</b>，點打都冇用。</p>
-    <p>⚠️ 鈉一掂水就會爆。唔好企喺水隔籬引佢過嚟。</p>
-    <h2>你帶咗嘅元素</h2>
-    ${elementTable(['Fe', 'Br', 'Cl', 'Na'])}
+    <p>${rg.hint}</p>
+    <h2>你帶咗嘅元素（喺 ${rg.temp}°C）</h2>
+    ${elementTable(['Fe', 'Br', 'Cl', 'Na'], rg.temp)}
+    <p class="sub">${rg.missing} 武器喺呢區用唔到（冇咗 ${rg.missing}）。</p>
     <h2>溫度 = 武器形態</h2>
     <ul>
       <li><b>固體</b> → 近戰斬（傷害高，要埋身，有擊退）</li>
@@ -156,20 +170,28 @@ function showBrief() {
     <p>電話：掂住畫面拖 = 移動。電腦：WASD / 方向鍵移動，1–4 換武器，Z X C V 用道具。<br>自動攻擊射程入面最近嘅敵人。</p>
     <button class="big" id="startBtn">開始</button>`;
   o.classList.add('on');
-  $('startBtn').onclick = () => { o.classList.remove('on'); running = true; };
+  if (s.region.id !== regionId || s.t > 0) s = newGame(regionId);
+  o.querySelectorAll<HTMLButtonElement>('.pick').forEach((b) => (b.onclick = () => showBrief(Number(b.dataset.r))));
+  $('startBtn').onclick = () => { o.classList.remove('on'); s = newGame(regionId); running = true; ended = false; };
 }
 
 function showEnd() {
   const o = $('ovEnd');
   const t = Math.round(s.t);
+  const rg = s.region;
+  const next = REGIONS.find((r) => r.id === rg.id + 1);
   if (s.status === 'win') {
+    saveCleared(rg.id);
+    cleared = loadCleared();
+    const name = ELEMENTS[rg.missing].nameZh;
     o.innerHTML = `
-      <h1>✨ 鈉返嚟喇！</h1>
-      <p>鈉怪變咗 <b>${s.stats.formulas.join('、')}</b>，海邊小鎮復原咗。</p>
-      <p>用時 ${t} 秒 · 剩 HP ${Math.ceil(s.player.hp)} · 用咗 ${s.stats.itemsUsed} 個道具 · 爆炸 ${s.stats.explosions} 次</p>
-      <p>🔓 Na 武器而家用得返。</p>
+      <h1>✨ ${name}返嚟喇！</h1>
+      <p>${rg.bossName}變咗 <b>${s.stats.formulas.join('、')}</b>，${rg.name}復原咗。</p>
+      <p>用時 ${t} 秒 · 剩 HP ${Math.ceil(s.player.hp)} · 用咗 ${s.stats.itemsUsed} 個道具${rg.id === 1 ? ` · 爆炸 ${s.stats.explosions} 次` : ''}</p>
+      <p>🔓 ${rg.missing} 武器而家用得返。</p>
       ${s.stats.formulas.length < 2 ? '<p class="sub">提示：答案唔止一個。下次試吓另一個元素？</p>' : ''}
-      <button class="big" id="againBtn">再玩一次</button>`;
+      ${next ? `<button class="big" id="nextBtn">下一區：${next.icon} ${next.name} →</button>` : '<p><b>Beta 0 暫時得呢兩區，多謝試玩！</b></p>'}
+      <button class="big" id="againBtn" style="background:#262a35;color:var(--text)">再玩呢區</button>`;
   } else {
     o.innerHTML = `
       <h1>💀 倒低咗</h1>
@@ -178,12 +200,21 @@ function showEnd() {
       <button class="big" id="againBtn">再試</button>`;
   }
   o.classList.add('on');
-  $('againBtn').onclick = () => { o.classList.remove('on'); s = newGame(); running = true; };
+  $('againBtn').onclick = () => { o.classList.remove('on'); s = newGame(rg.id); running = true; ended = false; };
+  const nb = document.getElementById('nextBtn');
+  if (nb && next) nb.onclick = () => { o.classList.remove('on'); showBrief(next.id); };
 }
 
 function loseHint() {
   const st = s.stats;
-  if (st.dmgNoBond > st.dmgBond) return '鐵同鈉都係想送電子嘅金屬，兩個唔會結合，所以點打都穩定唔到。睇吓邊個元素想攞電子？';
+  const rg = s.region;
+  if (st.dmgNoBond > st.dmgBond) {
+    return rg.missing === 'Na'
+      ? '鐵同鈉都係想送電子嘅金屬，兩個唔會結合，所以點打都穩定唔到。睇吓邊個元素想攞電子？'
+      : '你用嘅元素同氯一樣都係想攞電子，兩個唔會結合。睇吓邊個元素想送電子？';
+  }
+  if (st.toxicDmg > 30) return '你喺毒霧入面企得太耐。氯怪行過嘅地方會留低毒霧，打佢嗰陣要不停行，唔好跟喺佢後面。';
+  if (st.lavaDmg > 20) return '熔岩燒咗你好多血。走位嗰陣睇住地下。';
   if (st.explosions >= 2) return '鈉怪掂水爆炸會傷到你，仲會激化。打佢嗰陣行遠啲水氹同海邊。';
   return '細隻好多嘅時候，試吓用氣體範圍清走佢哋；打大隻用液體企遠啲射。鈉怪衝之前地上有紅線，記得閃。';
 }

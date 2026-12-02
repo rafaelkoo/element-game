@@ -1,9 +1,9 @@
 // 遊戲規則同狀態更新。唔掂畫面 / DOM，可以喺 Node 跑測試，之後可以搬去 Unity。
 import { ELEMENTS, ElementId } from './elements';
 import { Phase, PHASE_ZH, canBond, containsElement, formula, phaseAt } from './chem';
+import { Circle, REGIONS, RegionDef } from './regions';
 
 export const WORLD = { w: 720, h: 1280 };
-export const SEA_Y = 200; // 呢條線以上係海
 export const ITEM_DURATION = 20; // 冷 / 熱道具維持幾多秒
 const ATK = 10;
 
@@ -27,7 +27,8 @@ const GAS_LIFE = 2.5;
 const SWING_ARC = Math.PI * 0.6;
 
 export interface Vec { x: number; y: number }
-export interface Puddle extends Vec { r: number }
+export type Puddle = Circle;
+export interface Hazard extends Vec { r: number; life: number; maxLife: number }
 export interface WeaponSlot { el: ElementId; offset: number; timeLeft: number; cd: number }
 export interface Enemy extends Vec {
   id: number; kind: 'boss' | 'minion'; el: ElementId; r: number;
@@ -45,8 +46,11 @@ export interface FloatText extends Vec { text: string; color: string; life: numb
 export interface GameState {
   t: number;
   status: 'play' | 'win' | 'lose';
+  region: RegionDef;
   regionTemp: number;
   missing: ElementId | null;
+  hazards: Hazard[]; // 毒霧
+  lavaT: number;
   player: Vec & { r: number; hp: number; maxHp: number; speed: number; face: Vec };
   weapons: WeaponSlot[];
   cur: number;
@@ -63,7 +67,7 @@ export interface GameState {
   nextId: number;
   noReactCd: number;
   seed: number;
-  stats: { dmgBond: number; dmgNoBond: number; formulas: string[]; explosions: number; itemsUsed: number };
+  stats: { dmgBond: number; dmgNoBond: number; formulas: string[]; explosions: number; itemsUsed: number; toxicDmg: number; lavaDmg: number };
 }
 
 export interface Input { mx: number; my: number; weapon?: number; item?: string }
@@ -78,28 +82,29 @@ function rand(s: GameState): number {
 
 function makeEnemy(s: GameState, kind: 'boss' | 'minion', x: number, y: number): Enemy {
   const boss = kind === 'boss';
-  const hp = boss ? 700 : 30;
+  const def = boss ? s.region.boss : s.region.minion;
   return {
-    id: s.nextId++, kind, el: 'Na', x, y, r: boss ? 42 : 14, hp, maxHp: hp,
-    speed: boss ? 58 : 92, contactCd: 0, flash: 0, enraged: 0,
-    spawnT: 4, dashT: 7, dashState: 'none', dashDir: { x: 0, y: 0 }, dashTime: 0, waterCd: 0,
+    id: s.nextId++, kind, el: s.region.missing, x, y, r: boss ? 42 : 14, hp: def.hp, maxHp: def.hp,
+    speed: def.speed, contactCd: 0, flash: 0, enraged: 0,
+    spawnT: 4, dashT: boss ? 7 : 0, dashState: 'none', dashDir: { x: 0, y: 0 }, dashTime: 0, waterCd: 0,
   };
 }
 
-export function newGame(seed = Date.now() % 100000): GameState {
+export function newGame(regionId = 1, seed = Date.now() % 100000): GameState {
+  const region = REGIONS.find((r) => r.id === regionId) ?? REGIONS[0];
   const s: GameState = {
-    t: 0, status: 'play', regionTemp: 20, missing: 'Na',
+    t: 0, status: 'play', region, regionTemp: region.temp, missing: region.missing, hazards: [], lavaT: 0,
     player: { x: 360, y: 1060, r: 16, hp: 120, maxHp: 120, speed: 165, face: { x: 0, y: -1 } },
     weapons: (['Fe', 'Br', 'Cl', 'Na'] as ElementId[]).map((el) => ({ el, offset: 0, timeLeft: 0, cd: 0 })),
     cur: 0,
     items: { ...START_ITEMS },
     enemies: [], projectiles: [], clouds: [], swings: [], crystals: [], booms: [], texts: [], toasts: [],
-    puddles: [
-      { x: 150, y: 520, r: 62 }, { x: 570, y: 640, r: 70 }, { x: 260, y: 840, r: 48 }, { x: 520, y: 950, r: 40 },
-    ],
+    puddles: region.water,
     nextId: 1, noReactCd: 0, seed,
-    stats: { dmgBond: 0, dmgNoBond: 0, formulas: [], explosions: 0, itemsUsed: 0 },
+    stats: { dmgBond: 0, dmgNoBond: 0, formulas: [], explosions: 0, itemsUsed: 0, toxicDmg: 0, lavaDmg: 0 },
   };
+  // 開頭揀第一件用得嘅武器
+  s.cur = s.weapons.findIndex((w) => !weaponLocked(s, w));
   s.enemies.push(makeEnemy(s, 'boss', 360, 480));
   return s;
 }
@@ -109,6 +114,12 @@ export const weaponTemp = (s: GameState, w: WeaponSlot) => s.regionTemp + w.offs
 export const weaponPhase = (s: GameState, w: WeaponSlot) => phaseAt(w.el, weaponTemp(s, w));
 /** 武器嘅化學式入面有消失咗嘅元素 → 用唔到 */
 export const weaponLocked = (s: GameState, w: WeaponSlot) => !!s.missing && containsElement(w.el, s.missing);
+
+/** 熱嘅地方冷凍道具維持時間減半，凍嘅地方加熱道具減半 */
+export function itemDuration(s: GameState, item: ItemDef): number {
+  const fights = (item.offset < 0 && s.regionTemp > 100) || (item.offset > 0 && s.regionTemp < 0);
+  return ITEM_DURATION * (fights ? 0.5 : 1);
+}
 
 /** 用道具之後會變咩形態（俾 UI 預覽） */
 export function previewItem(s: GameState, w: WeaponSlot, item: ItemDef): Phase {
@@ -133,7 +144,7 @@ function useItem(s: GameState, id: string) {
   s.items[id]--;
   s.stats.itemsUsed++;
   w.offset = item.offset;
-  w.timeLeft = ITEM_DURATION;
+  w.timeLeft = itemDuration(s, item);
   const after = weaponPhase(s, w);
   s.toasts.push(
     before === after
@@ -184,8 +195,10 @@ function win(s: GameState, f: string) {
 }
 
 // ---------- 水 ----------
+export const topY = (s: GameState) => (s.region.seaY ?? 40);
+
 export function inWater(s: GameState, x: number, y: number): Puddle | 'sea' | null {
-  if (y < SEA_Y) return 'sea';
+  if (s.region.seaY !== null && y < s.region.seaY) return 'sea';
   for (const p of s.puddles) if (Math.hypot(x - p.x, y - p.y) < p.r) return p;
   return null;
 }
@@ -225,7 +238,7 @@ export function step(s: GameState, input: Input, dt: number) {
     p.face = { x: input.mx / len, y: input.my / len };
   }
   p.x = clamp(p.x, p.r, WORLD.w - p.r);
-  p.y = clamp(p.y, SEA_Y - 50, WORLD.h - 120);
+  p.y = clamp(p.y, topY(s) - 50, WORLD.h - 120);
 
   // 道具計時
   for (const w of s.weapons) {
@@ -239,6 +252,16 @@ export function step(s: GameState, input: Input, dt: number) {
         if (before !== after) s.toasts.push(`時間到：${w.el} 變返${PHASE_ZH[after]}`);
       }
     }
+  }
+
+  // 毒霧同熔岩
+  for (const h of s.hazards) h.life -= dt;
+  s.hazards = s.hazards.filter((h) => h.life > 0);
+  if (s.hazards.some((h) => Math.hypot(p.x - h.x, p.y - h.y) < h.r)) { p.hp -= 12 * dt; s.stats.toxicDmg += 12 * dt; }
+  if (inCircles(s.region.lava, p.x, p.y)) {
+    p.hp -= 18 * dt; s.stats.lavaDmg += 18 * dt;
+    s.lavaT -= dt;
+    if (s.lavaT <= 0) { s.lavaT = 1.5; s.toasts.push('🔥 熔岩好熱！行出嚟'); }
   }
 
   updateEnemies(s, dt);
@@ -278,7 +301,15 @@ function updateEnemies(s: GameState, dt: number) {
           s.enemies.push(makeEnemy(s, 'minion', e.x + Math.cos(a) * 60, e.y + Math.sin(a) * 60));
         }
       }
-      if (e.dashState === 'none') {
+      if (s.region.boss.toxic) {
+        // 氯氣有毒：每 3 秒喺自己位置留低一團毒霧
+        e.dashT -= dt;
+        if (e.dashT <= 0) {
+          e.dashT = 3;
+          s.hazards.push({ x: e.x, y: e.y, r: 95, life: 9, maxLife: 9 });
+        }
+        e.x += (dx / d) * spd * dt; e.y += (dy / d) * spd * dt;
+      } else if (e.dashState === 'none') {
         e.dashT -= dt;
         if (e.dashT <= 0) { e.dashState = 'tele'; e.dashTime = 0.9; e.dashDir = { x: dx / d, y: dy / d }; }
         else { e.x += (dx / d) * spd * dt; e.y += (dy / d) * spd * dt; }
@@ -300,10 +331,10 @@ function updateEnemies(s: GameState, dt: number) {
       }
     }
     e.x = clamp(e.x, e.r, WORLD.w - e.r);
-    e.y = clamp(e.y, SEA_Y - 80, WORLD.h - 100);
+    e.y = clamp(e.y, topY(s) - 80, WORLD.h - 100);
 
     // 鈉掂到水
-    if (e.waterCd <= 0 && inWater(s, e.x, e.y)) explode(s, e, prev);
+    if (e.el === 'Na' && e.waterCd <= 0 && inWater(s, e.x, e.y)) explode(s, e, prev);
 
     // 撞到玩家
     if (e.hp > 0 && e.contactCd <= 0 && Math.hypot(p.x - e.x, p.y - e.y) < p.r + e.r) {
@@ -313,7 +344,7 @@ function updateEnemies(s: GameState, dt: number) {
       if (e.kind === 'boss') {
         const kx = p.x - e.x, ky = p.y - e.y, kd = Math.hypot(kx, ky) || 1;
         p.x = clamp(p.x + (kx / kd) * 60, p.r, WORLD.w - p.r);
-        p.y = clamp(p.y + (ky / kd) * 60, SEA_Y - 50, WORLD.h - 120);
+        p.y = clamp(p.y + (ky / kd) * 60, topY(s) - 50, WORLD.h - 120);
       }
     }
   }
@@ -387,6 +418,10 @@ function updateShots(s: GameState, dt: number) {
     }
   }
   s.clouds = s.clouds.filter((c) => c.life > 0);
+}
+
+export function inCircles(list: Circle[], x: number, y: number): boolean {
+  return list.some((c) => Math.hypot(x - c.x, y - c.y) < c.r);
 }
 
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));

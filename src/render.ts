@@ -1,5 +1,5 @@
 import { ELEMENTS } from './rules/elements';
-import { GameState, PHASE_STATS, SEA_Y, WORLD, weaponLocked, weaponPhase } from './rules/game';
+import { GameState, PHASE_STATS, WORLD, weaponLocked, weaponPhase } from './rules/game';
 
 export interface Joy { active: boolean; ox: number; oy: number; x: number; y: number }
 
@@ -10,13 +10,24 @@ export function render(ctx: CanvasRenderingContext2D, s: GameState, cw: number, 
   const viewH = ch / scale;
   const camX = Math.max(0, Math.min(WORLD.w - VIEW_W, s.player.x - VIEW_W / 2));
   const camY = Math.max(-60, Math.min(WORLD.h - viewH, s.player.y - viewH * 0.55));
-  ctx.fillStyle = '#1f5f8b';
+  ctx.fillStyle = s.region.seaY !== null ? '#1f5f8b' : '#1c1412';
   ctx.fillRect(0, 0, cw, ch);
   ctx.save();
   ctx.scale(scale, scale);
   ctx.translate(-camX, -camY);
 
-  drawGround(ctx, s);
+  if (s.region.seaY !== null) drawBeach(ctx, s); else drawVolcano(ctx, s);
+  for (const h of s.hazards) {
+    const a = Math.min(1, h.life / 1.5, (h.maxLife - h.life) / 0.6 + 0.2);
+    const g = ctx.createRadialGradient(h.x, h.y, 0, h.x, h.y, h.r);
+    g.addColorStop(0, `rgba(170,200,40,${0.55 * a})`);
+    g.addColorStop(0.75, `rgba(140,170,30,${0.35 * a})`);
+    g.addColorStop(1, 'rgba(140,170,30,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(h.x, h.y, h.r, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = `rgba(220,240,120,${0.5 * a})`; ctx.setLineDash([5, 7]); ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(h.x, h.y, h.r - 4, s.t, s.t + Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+  }
   for (const c of s.crystals) drawCrystal(ctx, c.x, c.y, c.big, c.formula, c.t);
   for (const c of s.clouds) {
     const col = ELEMENTS[c.el].color;
@@ -48,7 +59,7 @@ export function render(ctx: CanvasRenderingContext2D, s: GameState, cw: number, 
     ctx.strokeStyle = `rgba(255,240,180,${1 - k})`; ctx.lineWidth = 5; ctx.stroke();
   }
   // 冇咗鈉：成個地區灰暗
-  if (s.missing) { ctx.fillStyle = 'rgba(60,60,75,0.28)'; ctx.fillRect(0, 0, WORLD.w, WORLD.h); }
+  if (s.missing) { ctx.fillStyle = s.region.seaY !== null ? 'rgba(60,60,75,0.28)' : 'rgba(30,30,40,0.2)'; ctx.fillRect(0, 0, WORLD.w, WORLD.h); }
   for (const t of s.texts) {
     ctx.globalAlpha = Math.min(1, t.life * 2);
     ctx.font = `bold ${t.big ? 26 : 17}px system-ui, sans-serif`;
@@ -67,7 +78,8 @@ export function render(ctx: CanvasRenderingContext2D, s: GameState, cw: number, 
   }
 }
 
-function drawGround(ctx: CanvasRenderingContext2D, s: GameState) {
+function drawBeach(ctx: CanvasRenderingContext2D, s: GameState) {
+  const SEA_Y = s.region.seaY ?? 0;
   ctx.fillStyle = '#e6d5a3';
   ctx.fillRect(0, 0, WORLD.w, WORLD.h);
   // 沙上面嘅紋
@@ -103,7 +115,46 @@ function drawGround(ctx: CanvasRenderingContext2D, s: GameState) {
   }
 }
 
+function drawVolcano(ctx: CanvasRenderingContext2D, s: GameState) {
+  ctx.fillStyle = '#3a2d29';
+  ctx.fillRect(0, -200, WORLD.w, WORLD.h + 200);
+  // 石紋
+  ctx.fillStyle = 'rgba(0,0,0,0.13)';
+  for (let i = 0; i < 70; i++) {
+    const x = (i * 173) % WORLD.w, y = (i * 311) % WORLD.h;
+    ctx.beginPath(); ctx.ellipse(x, y, 10 + (i % 4) * 4, 5 + (i % 3) * 2, (i % 5) * 0.3, 0, Math.PI * 2); ctx.fill();
+  }
+  // 上面嘅火山壁
+  const g = ctx.createLinearGradient(0, -200, 0, 60);
+  g.addColorStop(0, '#120c0b'); g.addColorStop(1, '#2a201d');
+  ctx.fillStyle = g; ctx.fillRect(0, -200, WORLD.w, 260);
+  for (const l of s.region.lava) {
+    const glow = ctx.createRadialGradient(l.x, l.y, l.r * 0.3, l.x, l.y, l.r * 1.5);
+    glow.addColorStop(0, 'rgba(255,120,30,0.35)'); glow.addColorStop(1, 'rgba(255,80,20,0)');
+    ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(l.x, l.y, l.r * 1.5, 0, Math.PI * 2); ctx.fill();
+    const body = ctx.createRadialGradient(l.x, l.y, 4, l.x, l.y, l.r);
+    body.addColorStop(0, '#ffd45a'); body.addColorStop(0.6, '#ff7a1a'); body.addColorStop(1, '#c2371a');
+    ctx.fillStyle = body;
+    ctx.beginPath(); ctx.ellipse(l.x, l.y, l.r, l.r * 0.85, 0, 0, Math.PI * 2); ctx.fill();
+    // 冒泡
+    for (let k = 0; k < 3; k++) {
+      const ph = (s.t * 0.8 + k / 3 + l.x) % 1;
+      ctx.fillStyle = `rgba(255,230,140,${0.8 * (1 - ph)})`;
+      ctx.beginPath(); ctx.arc(l.x + Math.cos(k * 2.1 + l.y) * l.r * 0.45, l.y + Math.sin(k * 2.1) * l.r * 0.35, 3 + ph * 6, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  // 下面嘅溫泉村屋
+  const houses = [[60, 1190, 120], [250, 1205, 100], [420, 1190, 130], [590, 1200, 100]];
+  for (const [x, y, w] of houses) {
+    ctx.fillStyle = '#5a4a42'; ctx.fillRect(x, y, w, 90);
+    ctx.fillStyle = '#2c2422';
+    ctx.beginPath(); ctx.moveTo(x - 10, y); ctx.lineTo(x + w / 2, y - 40); ctx.lineTo(x + w + 10, y); ctx.fill();
+    ctx.fillStyle = '#ffb347'; ctx.fillRect(x + w / 2 - 10, y + 30, 20, 20);
+  }
+}
+
 function drawEnemy(ctx: CanvasRenderingContext2D, e: GameState['enemies'][number], t: number) {
+  if (e.el === 'Cl') { drawGasEnemy(ctx, e, t); return; }
   if (e.kind === 'boss' && e.dashState === 'tele') {
     ctx.strokeStyle = 'rgba(230,40,40,0.75)'; ctx.lineWidth = e.r * 1.4; ctx.lineCap = 'butt';
     ctx.beginPath(); ctx.moveTo(e.x, e.y); ctx.lineTo(e.x + e.dashDir.x * 220, e.y + e.dashDir.y * 220); ctx.stroke();
@@ -126,6 +177,30 @@ function drawEnemy(ctx: CanvasRenderingContext2D, e: GameState['enemies'][number
   if (e.kind === 'boss') {
     ctx.fillStyle = '#2b2b33'; ctx.font = 'bold 22px system-ui'; ctx.textAlign = 'center';
     ctx.fillText('Na', e.x, e.y + e.r * 0.55);
+  }
+}
+
+function drawGasEnemy(ctx: CanvasRenderingContext2D, e: GameState['enemies'][number], t: number) {
+  // 氯氣怪：黃綠色、半透明、幾團轉緊嘅氣
+  const n = e.kind === 'boss' ? 7 : 4;
+  for (let i = 0; i < n; i++) {
+    const a = t * (e.kind === 'boss' ? 0.9 : 2) + (i / n) * Math.PI * 2 + e.id;
+    const rr = e.r * 0.45;
+    const x = e.x + Math.cos(a) * rr, y = e.y + Math.sin(a) * rr * 0.8;
+    const g = ctx.createRadialGradient(x, y, 0, x, y, e.r * 0.75);
+    g.addColorStop(0, e.flash > 0 ? 'rgba(255,255,255,0.8)' : 'rgba(205,230,80,0.6)');
+    g.addColorStop(1, 'rgba(160,190,40,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(x, y, e.r * 0.75, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.fillStyle = e.flash > 0 ? '#ffffff' : 'rgba(184,212,58,0.85)';
+  ctx.beginPath(); ctx.arc(e.x, e.y, e.r * 0.62, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#2a3010';
+  const ey = e.y - e.r * 0.12, ex = e.r * 0.25, er = Math.max(2, e.r * 0.09);
+  ctx.beginPath(); ctx.arc(e.x - ex, ey, er, 0, Math.PI * 2); ctx.arc(e.x + ex, ey, er, 0, Math.PI * 2); ctx.fill();
+  if (e.kind === 'boss') {
+    ctx.font = 'bold 20px system-ui'; ctx.textAlign = 'center';
+    ctx.fillText('Cl', e.x, e.y + e.r * 0.42);
   }
 }
 
